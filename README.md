@@ -4,7 +4,7 @@
 
 Collab AI is an AI-assisted creator-brand collaboration platform focused on **micro and nano creators**. It centralizes creator discovery, campaign management, deliverable reviews, and milestone-based payment tracking in one workspace.
 
-**Live Demo:** [View on Vercel](https://collab-ai-placeholder.vercel.app) *(Placeholder — replace with your Vercel deployment URL; none is stored in repo config.)*
+**Live Demo:** [View on Vercel](https://collab-ai-six.vercel.app/)
 
 ---
 
