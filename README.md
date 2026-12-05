@@ -23,12 +23,23 @@ Collab AI is an AI-assisted creator-brand collaboration platform focused on **mi
 
 ## Product Screenshots
 
-Add screenshots under `docs/screenshots/` to visually validate the workflows above:
+### Landing Page
+![Collab AI Landing Page](docs/screenshots/landing-page.png)
 
-- **Landing Page:** `docs/screenshots/landing-page.png`
-- **Brand Dashboard:** `docs/screenshots/brand-dashboard.png`
-- **Creator Dashboard:** `docs/screenshots/creator-dashboard.png`
-- **Creator Discovery:** `docs/screenshots/creator-discovery.png`
+### Product Workflow
+![Collab AI Product Workflow](docs/screenshots/product-workflow.png)
+
+### Brand Dashboard
+![Collab AI Brand Dashboard](docs/screenshots/Brand-dashboard.png)
+
+### Creator Discovery (Find & Connect)
+![Collab AI Creator Discovery](docs/screenshots/find-connect-brand-dashboard.png)
+
+### Creator Dashboard
+![Collab AI Creator Dashboard](docs/screenshots/Creator-Dashboard.png)
+
+### Footer & Closing CTA
+![Collab AI Footer](docs/screenshots/footer-page.png)
 
 ---
 
