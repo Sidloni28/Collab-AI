@@ -56,6 +56,6 @@ export async function GET(request: NextRequest) {
     path: "/",
     maxAge: STATE_TTL_SECONDS,
   })
-  
+
   return response
 }
