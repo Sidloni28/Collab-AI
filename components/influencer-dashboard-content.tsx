@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, useEffect } from "react"
+import { useSearchParams } from "next/navigation"
 import { useTheme } from "next-themes"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -16,7 +17,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Bell, MoreHorizontal, Upload, Star, Download, MessageSquare, Search, Link as LinkIcon, CheckCircle, AlertCircle, DollarSign, Settings, Clock } from 'lucide-react'
+import { Bell, MoreHorizontal, Upload, Star, Download, MessageSquare, Search, Link as LinkIcon, CheckCircle, AlertCircle, DollarSign, Settings, Clock, Instagram } from 'lucide-react'
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from "recharts"
 import {
   getAvailableCampaigns,
@@ -47,6 +48,8 @@ interface CreatorDashboardContentProps {
 
 export function CreatorDashboardContent({ activeTab, userId }: CreatorDashboardContentProps) {
   const { setTheme } = useTheme()
+  const searchParams = useSearchParams()
+  const instagramStatus = searchParams.get("instagram")
   const [creatorName, setCreatorName] = useState<string>("Creator")
   const [socialMedia, setSocialMedia] = useState<string>("")
   const [isLoading, setIsLoading] = useState(true)
@@ -345,6 +348,46 @@ export function CreatorDashboardContent({ activeTab, userId }: CreatorDashboardC
 
       {/* Main Content Area */}
       <div className="p-6 overflow-auto">
+        {instagramStatus && (
+          <div
+            className={`mb-6 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 text-sm ${
+              instagramStatus === "connected" || instagramStatus === "callback_verified"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : instagramStatus === "cancelled"
+                ? "border-amber-200 bg-amber-50 text-amber-800"
+                : "border-rose-200 bg-rose-50 text-rose-800"
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              {instagramStatus === "connected" || instagramStatus === "callback_verified" ? (
+                <CheckCircle className="w-4 h-4 flex-shrink-0 text-emerald-600" />
+              ) : (
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              )}
+              <span className="font-medium">
+                {instagramStatus === "connected" &&
+                  "Instagram account connected and saved to your Collab AI profile!"}
+                {instagramStatus === "callback_verified" &&
+                  "Instagram OAuth callback verified!"}
+                {instagramStatus === "cancelled" &&
+                  "Instagram connection was cancelled. You can try again anytime from Settings."}
+                {instagramStatus === "config_missing" &&
+                  "Instagram integration is missing server configuration. Check your environment variables."}
+                {instagramStatus === "state_missing" &&
+                  "Instagram session expired or state cookie was missing. Please click Connect Instagram again."}
+                {instagramStatus === "state_mismatch" &&
+                  "Instagram security check failed (state mismatch). Please try connecting again."}
+                {instagramStatus === "token_error" &&
+                  "Failed to exchange the Meta authorization code for an access token. Check META_APP_SECRET and META_REDIRECT_URI."}
+                {instagramStatus === "db_error" &&
+                  "Instagram authorized, but failed to save to Supabase. Make sure supabase/instagram_connections.sql has been executed."}
+                {!["connected", "callback_verified", "cancelled", "config_missing", "state_missing", "state_mismatch", "token_error", "db_error"].includes(instagramStatus) &&
+                  "Could not complete Instagram authorization. Please try again."}
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Dashboard Tab */}
         {activeTab === "dashboard" && (
           <div className="space-y-6">
@@ -908,6 +951,31 @@ export function CreatorDashboardContent({ activeTab, userId }: CreatorDashboardC
                   <label className="text-sm font-medium">Account Role</label>
                   <div className="p-2 bg-muted/50 rounded-lg text-sm font-medium opacity-70">Creator</div>
                 </div>
+              </div>
+            </Card>
+
+            <Card className="p-6 bg-white border-slate-200/90 rounded-2xl shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#eef3fb] border border-[#1e3a8a]/10 flex items-center justify-center flex-shrink-0">
+                    <Instagram className="w-5 h-5 text-[#1e3a8a]" />
+                  </div>
+                  <div>
+                    <h4 className="text-base font-bold text-[#1e3a8a]">Instagram Account</h4>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Connect your Instagram Professional account via Meta Unified Login to sync profile details securely.
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  asChild
+                  className="bg-[#1e3a8a] hover:bg-[#1e3a8a]/90 text-white rounded-xl px-5 font-semibold gap-2 flex-shrink-0"
+                >
+                  <a href="/api/instagram/connect">
+                    <Instagram className="w-4 h-4 text-[#f5b722]" />
+                    Connect Instagram
+                  </a>
+                </Button>
               </div>
             </Card>
 
