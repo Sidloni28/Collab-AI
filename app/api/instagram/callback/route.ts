@@ -297,6 +297,98 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // 7c. Unified Login fallback: check direct assigned IG accounts and Business Portfolio IG accounts
+  if (!igAccount) {
+    const directEndpoints = [
+      `https://graph.facebook.com/${GRAPH_API_VERSION}/me/assigned_instagram_accounts?fields=${IG_PROFILE_FIELDS}`,
+      `https://graph.facebook.com/${GRAPH_API_VERSION}/me/instagram_accounts?fields=${IG_PROFILE_FIELDS}`,
+      `https://graph.facebook.com/${GRAPH_API_VERSION}/me?fields=${IG_PROFILE_FIELDS}`,
+    ]
+
+    for (const endpoint of directEndpoints) {
+      if (igAccount) break
+      try {
+        const url = new URL(endpoint)
+        url.searchParams.set("access_token", accessToken)
+        const res = await fetch(url.toString(), { method: "GET", cache: "no-store" })
+        const json = (await res.json()) as {
+          id?: string
+          username?: string
+          followers_count?: number
+          data?: InstagramBusinessAccount[]
+          error?: MetaError
+        }
+
+        if (!res.ok) {
+          console.info("[ig-callback] fallback endpoint failed", {
+            path: url.pathname,
+            status: res.status,
+            code: json.error?.code,
+            message: json.error?.message,
+          })
+          continue
+        }
+
+        if (json.data && json.data.length > 0 && json.data[0].id) {
+          igAccount = json.data[0]
+          console.info("[ig-callback] found via fallback list", { path: url.pathname, count: json.data.length })
+        } else if (json.id && (json.username || typeof json.followers_count === "number")) {
+          igAccount = json as InstagramBusinessAccount
+          console.info("[ig-callback] found via direct /me", { path: url.pathname })
+        } else {
+          console.info("[ig-callback] fallback endpoint empty", { path: url.pathname, count: json.data?.length ?? 0 })
+        }
+      } catch (err) {
+        console.error("[ig-callback] fallback endpoint exception", {
+          message: err instanceof Error ? err.message : "unknown",
+        })
+      }
+    }
+  }
+
+  // 7d. Check /me/businesses -> owned_instagram_accounts (Business Portfolio SUAT)
+  if (!igAccount) {
+    try {
+      const bizUrl = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/me/businesses`)
+      bizUrl.searchParams.set("fields", `id,name,owned_instagram_accounts{${IG_PROFILE_FIELDS}},instagram_accounts{${IG_PROFILE_FIELDS}}`)
+      bizUrl.searchParams.set("access_token", accessToken)
+
+      const bizRes = await fetch(bizUrl.toString(), { method: "GET", cache: "no-store" })
+      const bizJson = (await bizRes.json()) as {
+        data?: Array<{
+          id: string
+          owned_instagram_accounts?: { data?: InstagramBusinessAccount[] }
+          instagram_accounts?: { data?: InstagramBusinessAccount[] }
+        }>
+        error?: MetaError
+      }
+
+      if (!bizRes.ok) {
+        console.info("[ig-callback] me_businesses failed", {
+          status: bizRes.status,
+          code: bizJson.error?.code,
+          message: bizJson.error?.message,
+        })
+      } else {
+        const businesses = bizJson.data ?? []
+        console.info("[ig-callback] me_businesses result", { businessCount: businesses.length })
+        for (const biz of businesses) {
+          const candidate =
+            biz.owned_instagram_accounts?.data?.[0] ??
+            biz.instagram_accounts?.data?.[0]
+          if (candidate?.id) {
+            igAccount = candidate
+            break
+          }
+        }
+      }
+    } catch (err) {
+      console.error("[ig-callback] me_businesses exception", {
+        message: err instanceof Error ? err.message : "unknown",
+      })
+    }
+  }
+
   // 8. Fetch recent media for engagement rate calculation (likes & comments)
   let avgLikes: number | null = null
   let avgComments: number | null = null
