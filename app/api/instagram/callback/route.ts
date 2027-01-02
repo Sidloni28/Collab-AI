@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server"
 
 const OAUTH_STATE_COOKIE = "ig_oauth_state"
 const GRAPH_API_VERSION = "v27.0"
+const IG_PROFILE_FIELDS = "id,username,name,followers_count,follows_count,media_count,profile_picture_url"
 
 interface StoredOAuthState {
   state: string
@@ -11,11 +12,16 @@ interface StoredOAuthState {
   expiresAt: number
 }
 
+interface MetaError {
+  message?: string
+  code?: number
+}
+
 interface TokenResponse {
   access_token?: string
   token_type?: string
   expires_in?: number
-  error?: { message?: string }
+  error?: MetaError
 }
 
 interface InstagramBusinessAccount {
@@ -23,8 +29,10 @@ interface InstagramBusinessAccount {
   username?: string
   name?: string
   followers_count?: number
+  follows_count?: number
   media_count?: number
   profile_picture_url?: string
+  error?: MetaError
 }
 
 interface AccountsResponse {
@@ -32,6 +40,36 @@ interface AccountsResponse {
     id: string
     instagram_business_account?: InstagramBusinessAccount
   }>
+  error?: MetaError
+}
+
+interface DebugTokenResponse {
+  data?: {
+    granular_scopes?: Array<{
+      scope: string
+      target_ids?: string[]
+    }>
+  }
+  error?: MetaError
+}
+
+interface MediaItem {
+  id: string
+  like_count?: number
+  comments_count?: number
+}
+
+interface MediaResponse {
+  data?: MediaItem[]
+  error?: MetaError
+}
+
+interface InsightsResponse {
+  data?: Array<{
+    name: string
+    total_value?: { value?: number }
+  }>
+  error?: MetaError
 }
 
 function redirectWithStatus(request: NextRequest, status: string): NextResponse {
@@ -58,13 +96,32 @@ function encryptToken(token: string, secret: string): string {
   return `${iv.toString("hex")}:${authTag.toString("hex")}:${encrypted.toString("hex")}`
 }
 
+async function fetchIgProfileById(igId: string, accessToken: string): Promise<InstagramBusinessAccount | null> {
+  const url = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/${igId}`)
+  url.searchParams.set("fields", IG_PROFILE_FIELDS)
+  url.searchParams.set("access_token", accessToken)
+
+  const res = await fetch(url.toString(), { method: "GET", cache: "no-store" })
+  const data = (await res.json()) as InstagramBusinessAccount
+  if (!res.ok) {
+    console.error("[ig-callback] ig_profile failed", {
+      status: res.status,
+      code: data.error?.code,
+      message: data.error?.message,
+    })
+    return null
+  }
+  return data?.id ? data : null
+}
+
 /**
  * GET /api/instagram/callback
  *
- * Receives the OAuth 2.0 redirect from Meta's Instagram API with Unified Login,
- * validates the authenticated Supabase user and CSRF state cookie, exchanges
- * the authorization code for an access token server-side, fetches the linked
- * Instagram Professional account metadata, and persists it in Supabase.
+ * Exchanges Meta's authorization code for an access token, discovers the linked
+ * Instagram Professional account (supporting both Page-linked and Unified Login
+ * granular_scopes target_ids), fetches profile metrics, engagement rate, and
+ * 30-day insights, logs non-sensitive diagnostics, and saves the encrypted
+ * connection in Supabase.
  */
 export async function GET(request: NextRequest) {
   const { searchParams } = request.nextUrl
@@ -149,36 +206,188 @@ export async function GET(request: NextRequest) {
     const tokenData = (await tokenRes.json()) as TokenResponse
 
     if (!tokenRes.ok || !tokenData.access_token) {
+      console.error("[ig-callback] token_exchange failed", {
+        status: tokenRes.status,
+        code: tokenData.error?.code,
+        message: tokenData.error?.message,
+      })
       return redirectWithStatus(request, "token_error")
     }
 
     accessToken = tokenData.access_token
     expiresIn = tokenData.expires_in
-  } catch {
+  } catch (err) {
+    console.error("[ig-callback] token_exchange exception", {
+      message: err instanceof Error ? err.message : "unknown",
+    })
     return redirectWithStatus(request, "token_error")
   }
 
-  // 7. Discover the linked Instagram Professional account metadata
+  // 7. Discover the linked Instagram Professional account (Page-linked + Unified Login)
   let igAccount: InstagramBusinessAccount | null = null
 
+  // 7a. Try Facebook Page-linked discovery first
   try {
     const accountsUrl = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/me/accounts`)
-    accountsUrl.searchParams.set(
-      "fields",
-      "id,instagram_business_account{id,username,name,followers_count,media_count,profile_picture_url}"
-    )
+    accountsUrl.searchParams.set("fields", `id,instagram_business_account{${IG_PROFILE_FIELDS}}`)
     accountsUrl.searchParams.set("access_token", accessToken)
 
     const accountsRes = await fetch(accountsUrl.toString(), { method: "GET", cache: "no-store" })
     const accountsData = (await accountsRes.json()) as AccountsResponse
 
-    const match = accountsData.data?.find((page) => page.instagram_business_account?.id)
-    igAccount = match?.instagram_business_account ?? null
-  } catch {
-    // Non-fatal: still store the encrypted token so the connection is preserved
+    if (!accountsRes.ok) {
+      console.error("[ig-callback] me_accounts failed", {
+        status: accountsRes.status,
+        code: accountsData.error?.code,
+        message: accountsData.error?.message,
+      })
+    } else {
+      const match = accountsData.data?.find((page) => page.instagram_business_account?.id)
+      igAccount = match?.instagram_business_account ?? null
+      console.info("[ig-callback] me_accounts result", {
+        pagesCount: accountsData.data?.length ?? 0,
+        foundIgId: Boolean(igAccount?.id),
+      })
+    }
+  } catch (err) {
+    console.error("[ig-callback] me_accounts exception", {
+      message: err instanceof Error ? err.message : "unknown",
+    })
   }
 
-  // 8. Encrypt access token and upsert into private `instagram_connections` table
+  // 7b. Unified Login (no Facebook Page required): inspect granular_scopes target_ids
+  if (!igAccount) {
+    try {
+      const debugUrl = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/debug_token`)
+      debugUrl.searchParams.set("input_token", accessToken)
+      debugUrl.searchParams.set("access_token", `${metaAppId}|${metaAppSecret}`)
+
+      const debugRes = await fetch(debugUrl.toString(), { method: "GET", cache: "no-store" })
+      const debugData = (await debugRes.json()) as DebugTokenResponse
+
+      if (!debugRes.ok) {
+        console.error("[ig-callback] debug_token failed", {
+          status: debugRes.status,
+          code: debugData.error?.code,
+          message: debugData.error?.message,
+        })
+      } else {
+        const scopes = debugData.data?.granular_scopes ?? []
+        console.info("[ig-callback] debug_token scopes", {
+          scopes: scopes.map((s) => ({ scope: s.scope, targetCount: s.target_ids?.length ?? 0 })),
+        })
+        const igScope = scopes.find(
+          (s) =>
+            (s.scope === "instagram_basic" ||
+              s.scope === "instagram_business_basic" ||
+              s.scope === "instagram_manage_insights") &&
+            s.target_ids &&
+            s.target_ids.length > 0
+        )
+        const targetIgId = igScope?.target_ids?.[0]
+
+        if (targetIgId) {
+          igAccount = await fetchIgProfileById(targetIgId, accessToken)
+        }
+      }
+    } catch (err) {
+      console.error("[ig-callback] debug_token exception", {
+        message: err instanceof Error ? err.message : "unknown",
+      })
+    }
+  }
+
+  // 8. Fetch recent media for engagement rate calculation (likes & comments)
+  let avgLikes: number | null = null
+  let avgComments: number | null = null
+  let engagementRate: number | null = null
+
+  if (igAccount?.id) {
+    try {
+      const mediaUrl = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/${igAccount.id}/media`)
+      mediaUrl.searchParams.set("fields", "id,like_count,comments_count")
+      mediaUrl.searchParams.set("limit", "25")
+      mediaUrl.searchParams.set("access_token", accessToken)
+
+      const mediaRes = await fetch(mediaUrl.toString(), { method: "GET", cache: "no-store" })
+      const mediaData = (await mediaRes.json()) as MediaResponse
+
+      if (!mediaRes.ok) {
+        console.error("[ig-callback] ig_media failed", {
+          status: mediaRes.status,
+          code: mediaData.error?.code,
+          message: mediaData.error?.message,
+        })
+      } else {
+        const items = mediaData.data ?? []
+        if (items.length > 0) {
+          const totalLikes = items.reduce((sum, item) => sum + (item.like_count ?? 0), 0)
+          const totalComments = items.reduce((sum, item) => sum + (item.comments_count ?? 0), 0)
+          avgLikes = Math.round(totalLikes / items.length)
+          avgComments = Math.round(totalComments / items.length)
+
+          if (igAccount.followers_count && igAccount.followers_count > 0) {
+            const avgEngagement = (totalLikes + totalComments) / items.length
+            engagementRate = Number(((avgEngagement / igAccount.followers_count) * 100).toFixed(2))
+          }
+        }
+        console.info("[ig-callback] ig_media result", {
+          mediaCount: items.length,
+          hasEngagementRate: engagementRate !== null,
+        })
+      }
+    } catch (err) {
+      console.error("[ig-callback] ig_media exception", {
+        message: err instanceof Error ? err.message : "unknown",
+      })
+    }
+  }
+
+  // 9. Fetch 30-day account insights (reach, accounts_engaged, profile_views)
+  let reach30d: number | null = null
+  let insightsData: Record<string, unknown> | null = null
+
+  if (igAccount?.id) {
+    try {
+      const since = Math.floor(Date.now() / 1000) - 30 * 24 * 60 * 60
+      const until = Math.floor(Date.now() / 1000)
+      const insightsUrl = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/${igAccount.id}/insights`)
+      insightsUrl.searchParams.set("metric", "reach,accounts_engaged,profile_views")
+      insightsUrl.searchParams.set("period", "day")
+      insightsUrl.searchParams.set("metric_type", "total_value")
+      insightsUrl.searchParams.set("since", String(since))
+      insightsUrl.searchParams.set("until", String(until))
+      insightsUrl.searchParams.set("access_token", accessToken)
+
+      const insightsRes = await fetch(insightsUrl.toString(), { method: "GET", cache: "no-store" })
+      const parsed = (await insightsRes.json()) as InsightsResponse
+
+      if (!insightsRes.ok) {
+        console.error("[ig-callback] ig_insights failed", {
+          status: insightsRes.status,
+          code: parsed.error?.code,
+          message: parsed.error?.message,
+        })
+      } else {
+        const summary: Record<string, number> = {}
+        for (const metric of parsed.data ?? []) {
+          const val = metric.total_value?.value
+          if (typeof val === "number") {
+            summary[metric.name] = val
+          }
+        }
+        reach30d = typeof summary.reach === "number" ? summary.reach : null
+        insightsData = Object.keys(summary).length > 0 ? summary : null
+        console.info("[ig-callback] ig_insights result", { metrics: Object.keys(summary) })
+      }
+    } catch (err) {
+      console.error("[ig-callback] ig_insights exception", {
+        message: err instanceof Error ? err.message : "unknown",
+      })
+    }
+  }
+
+  // 10. Encrypt access token and upsert full metrics into private `instagram_connections` table
   const encryptionSecret = process.env.INSTAGRAM_TOKEN_ENCRYPTION_KEY || metaAppSecret
   const encryptedAccessToken = encryptToken(accessToken, encryptionSecret)
   const tokenExpiresAt = expiresIn
@@ -195,8 +404,14 @@ export async function GET(request: NextRequest) {
         instagram_username: igAccount?.username ?? null,
         account_name: igAccount?.name ?? null,
         followers_count: igAccount?.followers_count ?? null,
+        follows_count: igAccount?.follows_count ?? null,
         media_count: igAccount?.media_count ?? null,
+        engagement_rate: engagementRate,
+        avg_likes: avgLikes,
+        avg_comments: avgComments,
+        reach_30d: reach30d,
         profile_picture_url: igAccount?.profile_picture_url ?? null,
+        insights_data: insightsData,
         encrypted_access_token: encryptedAccessToken,
         token_expires_at: tokenExpiresAt,
         status: "connected",
@@ -207,6 +422,10 @@ export async function GET(request: NextRequest) {
     )
 
   if (dbError) {
+    console.error("[ig-callback] supabase_upsert failed", {
+      code: dbError.code,
+      message: dbError.message,
+    })
     return redirectWithStatus(request, "db_error")
   }
 
