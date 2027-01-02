@@ -223,75 +223,83 @@ export async function GET(request: NextRequest) {
     return redirectWithStatus(request, "token_error")
   }
 
-  // 7. Discover the linked Instagram Professional account (Page-linked + Unified Login)
+  // 7. Discover the specifically authorized Instagram Professional account
   let igAccount: InstagramBusinessAccount | null = null
 
-  // 7a. Try Facebook Page-linked discovery first
+  // 7a. Check debug_token granular_scopes target_ids FIRST (exact asset chosen in OAuth dialog)
   try {
-    const accountsUrl = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/me/accounts`)
-    accountsUrl.searchParams.set("fields", `id,instagram_business_account{${IG_PROFILE_FIELDS}}`)
-    accountsUrl.searchParams.set("access_token", accessToken)
+    const debugUrl = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/debug_token`)
+    debugUrl.searchParams.set("input_token", accessToken)
+    debugUrl.searchParams.set("access_token", `${metaAppId}|${metaAppSecret}`)
 
-    const accountsRes = await fetch(accountsUrl.toString(), { method: "GET", cache: "no-store" })
-    const accountsData = (await accountsRes.json()) as AccountsResponse
+    const debugRes = await fetch(debugUrl.toString(), { method: "GET", cache: "no-store" })
+    const debugData = (await debugRes.json()) as DebugTokenResponse
 
-    if (!accountsRes.ok) {
-      console.error("[ig-callback] me_accounts failed", {
-        status: accountsRes.status,
-        code: accountsData.error?.code,
-        message: accountsData.error?.message,
+    if (!debugRes.ok) {
+      console.error("[ig-callback] debug_token failed", {
+        status: debugRes.status,
+        code: debugData.error?.code,
+        message: debugData.error?.message,
       })
     } else {
-      const match = accountsData.data?.find((page) => page.instagram_business_account?.id)
-      igAccount = match?.instagram_business_account ?? null
-      console.info("[ig-callback] me_accounts result", {
-        pagesCount: accountsData.data?.length ?? 0,
-        foundIgId: Boolean(igAccount?.id),
+      const scopes = debugData.data?.granular_scopes ?? []
+      console.info("[ig-callback] debug_token scopes", {
+        scopes: scopes.map((s) => ({ scope: s.scope, targetCount: s.target_ids?.length ?? 0 })),
       })
+      const igScope = scopes.find(
+        (s) =>
+          (s.scope === "instagram_basic" ||
+            s.scope === "instagram_business_basic" ||
+            s.scope === "instagram_manage_insights") &&
+          s.target_ids &&
+          s.target_ids.length > 0
+      )
+      const targetIds = igScope?.target_ids ?? []
+      // Pick the most recently authorized target ID if multiple are returned
+      const targetIgId = targetIds[targetIds.length - 1]
+
+      if (targetIgId) {
+        igAccount = await fetchIgProfileById(targetIgId, accessToken)
+        console.info("[ig-callback] selected target_id", {
+          targetCount: targetIds.length,
+          selectedUsername: igAccount?.username ?? null,
+        })
+      }
     }
   } catch (err) {
-    console.error("[ig-callback] me_accounts exception", {
+    console.error("[ig-callback] debug_token exception", {
       message: err instanceof Error ? err.message : "unknown",
     })
   }
 
-  // 7b. Unified Login (no Facebook Page required): inspect granular_scopes target_ids
+  // 7b. Fallback to Facebook Page-linked discovery
   if (!igAccount) {
     try {
-      const debugUrl = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/debug_token`)
-      debugUrl.searchParams.set("input_token", accessToken)
-      debugUrl.searchParams.set("access_token", `${metaAppId}|${metaAppSecret}`)
+      const accountsUrl = new URL(`https://graph.facebook.com/${GRAPH_API_VERSION}/me/accounts`)
+      accountsUrl.searchParams.set("fields", `id,instagram_business_account{${IG_PROFILE_FIELDS}}`)
+      accountsUrl.searchParams.set("access_token", accessToken)
 
-      const debugRes = await fetch(debugUrl.toString(), { method: "GET", cache: "no-store" })
-      const debugData = (await debugRes.json()) as DebugTokenResponse
+      const accountsRes = await fetch(accountsUrl.toString(), { method: "GET", cache: "no-store" })
+      const accountsData = (await accountsRes.json()) as AccountsResponse
 
-      if (!debugRes.ok) {
-        console.error("[ig-callback] debug_token failed", {
-          status: debugRes.status,
-          code: debugData.error?.code,
-          message: debugData.error?.message,
+      if (!accountsRes.ok) {
+        console.error("[ig-callback] me_accounts failed", {
+          status: accountsRes.status,
+          code: accountsData.error?.code,
+          message: accountsData.error?.message,
         })
       } else {
-        const scopes = debugData.data?.granular_scopes ?? []
-        console.info("[ig-callback] debug_token scopes", {
-          scopes: scopes.map((s) => ({ scope: s.scope, targetCount: s.target_ids?.length ?? 0 })),
+        const linked = (accountsData.data ?? [])
+          .map((page) => page.instagram_business_account)
+          .filter((acc): acc is InstagramBusinessAccount => Boolean(acc?.id))
+        igAccount = linked[linked.length - 1] ?? null
+        console.info("[ig-callback] me_accounts result", {
+          pagesCount: accountsData.data?.length ?? 0,
+          linkedUsernames: linked.map((a) => a.username),
         })
-        const igScope = scopes.find(
-          (s) =>
-            (s.scope === "instagram_basic" ||
-              s.scope === "instagram_business_basic" ||
-              s.scope === "instagram_manage_insights") &&
-            s.target_ids &&
-            s.target_ids.length > 0
-        )
-        const targetIgId = igScope?.target_ids?.[0]
-
-        if (targetIgId) {
-          igAccount = await fetchIgProfileById(targetIgId, accessToken)
-        }
       }
     } catch (err) {
-      console.error("[ig-callback] debug_token exception", {
+      console.error("[ig-callback] me_accounts exception", {
         message: err instanceof Error ? err.message : "unknown",
       })
     }

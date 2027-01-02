@@ -47,6 +47,8 @@ export async function GET(request: NextRequest) {
   metaAuthUrl.searchParams.set("redirect_uri", metaRedirectUri)
   metaAuthUrl.searchParams.set("response_type", "code")
   metaAuthUrl.searchParams.set("state", state)
+  metaAuthUrl.searchParams.set("auth_type", "rerequest")
+  metaAuthUrl.searchParams.set("prompt", "login")
 
   const response = NextResponse.redirect(metaAuthUrl)
   response.cookies.set(OAUTH_STATE_COOKIE, storedState, {
